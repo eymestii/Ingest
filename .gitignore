@@ -1,0 +1,7 @@
+/target/
+*.log
+*.tmp
+*.ts
+*.mp4
+.env
+.DS_Store
