@@ -1,10 +1,8 @@
-pub mod affinity;
 pub mod config;
-pub mod ffi;
-pub mod hls;
-pub mod listener;
-pub mod pool;
-pub mod sink;
-pub mod stats;
-pub mod streamid;
-pub mod ts;
+mod ingest;
+mod out;
+mod stream;
+
+pub use ingest::srt::{Connection, Listener};
+pub use out::hls;
+pub use stream::{Key, Publisher, StreamEntry};

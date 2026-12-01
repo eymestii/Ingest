@@ -3,7 +3,7 @@ use libc::{c_char, c_int, c_void, in_addr, sockaddr, sockaddr_in, AF_INET};
 use std::ffi::CString;
 use std::io;
 use std::mem::{size_of, zeroed};
-use std::net::Ipv4Addr;
+use std::net::SocketAddr;
 
 pub struct Listener {
     sock: SRTSOCKET,
@@ -11,6 +11,11 @@ pub struct Listener {
 
 impl Listener {
     pub fn bind(addr: &str, latency_ms: u32, passphrase: Option<&str>) -> io::Result<Self> {
+        let sa = match parse_addr(addr)? {
+            SocketAddr::V4(v4) => v4,
+            SocketAddr::V6(_) => return Err(io::Error::other("solo IPv4")),
+        };
+
         unsafe {
             if srt_startup() != 0 {
                 return Err(io::Error::other(last_error()));
@@ -20,13 +25,12 @@ impl Listener {
                 return Err(io::Error::other(last_error()));
             }
 
-            // El orden importa: cada cambio puede resetear opciones del preset.
+            // El orden importa: TRANSTYPE primero, luego el resto.
             set_int(sock, SRTO_TRANSTYPE, SRTT_LIVE)?;
-            set_int(sock, SRTO_MESSAGEAPI, 1)?; // como GStreamer
-            set_int(sock, SRTO_TSBPDMODE, 0)?; // TSBPD off: el sender no manda timestamps útiles
-            set_str(sock, SRTO_CONGESTION, "live")?; // congctl live
+            set_int(sock, SRTO_TSBPDMODE, 1)?;
+            set_int(sock, SRTO_MESSAGEAPI, 1)?;
             set_int(sock, SRTO_LATENCY, latency_ms as c_int)?;
-            set_int(sock, SRTO_RCVBUF, 32 * 1024 * 1024)?;
+            set_int(sock, SRTO_RCVBUF, 8 * 1024 * 1024)?;
 
             if let Some(pass) = passphrase {
                 let c = CString::new(pass)
@@ -39,21 +43,21 @@ impl Listener {
                     pass.len() as c_int,
                 ) != 0
                 {
+                    srt_close(sock);
                     return Err(io::Error::other(last_error()));
                 }
             }
 
-            let (ip, port) = parse_addr(addr)?;
-            let mut sa: sockaddr_in = zeroed();
-            sa.sin_family = AF_INET as u16;
-            sa.sin_port = port.to_be();
-            sa.sin_addr = in_addr {
-                s_addr: u32::from(ip).to_be(),
+            let mut sin: sockaddr_in = zeroed();
+            sin.sin_family = AF_INET as u16;
+            sin.sin_port = sa.port().to_be();
+            sin.sin_addr = in_addr {
+                s_addr: u32::from(*sa.ip()).to_be(),
             };
 
             if srt_bind(
                 sock,
-                &sa as *const sockaddr_in as *const sockaddr,
+                &sin as *const sockaddr_in as *const sockaddr,
                 size_of::<sockaddr_in>() as c_int,
             ) != 0
             {
@@ -141,25 +145,6 @@ unsafe fn set_int(sock: SRTSOCKET, opt: c_int, val: c_int) -> io::Result<()> {
     Ok(())
 }
 
-unsafe fn set_str(sock: SRTSOCKET, opt: c_int, val: &str) -> io::Result<()> {
-    let c = CString::new(val).map_err(|_| io::Error::other("valor inválido"))?;
-    if srt_setsockopt(
-        sock,
-        0,
-        opt,
-        c.as_ptr() as *const c_void,
-        val.len() as c_int,
-    ) != 0
-    {
-        return Err(io::Error::other(format!(
-            "setsockopt str opt={}: {}",
-            opt,
-            last_error()
-        )));
-    }
-    Ok(())
-}
-
 unsafe fn get_string(sock: SRTSOCKET, opt: c_int) -> String {
     let mut buf = [0u8; 512];
     let mut len = buf.len() as c_int;
@@ -170,13 +155,6 @@ unsafe fn get_string(sock: SRTSOCKET, opt: c_int) -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-fn parse_addr(s: &str) -> io::Result<(Ipv4Addr, u16)> {
-    let (ip, port) = s
-        .rsplit_once(':')
-        .ok_or_else(|| io::Error::other("formato esperado IP:PUERTO"))?;
-    let ip = ip.parse().map_err(|_| io::Error::other("IP inválida"))?;
-    let port = port
-        .parse()
-        .map_err(|_| io::Error::other("puerto inválido"))?;
-    Ok((ip, port))
+fn parse_addr(s: &str) -> io::Result<SocketAddr> {
+    s.parse().map_err(|_| io::Error::other("dirección inválida"))
 }
